@@ -60,7 +60,7 @@ import {
   verifyWidgetLink,
 } from "./widget-tools.js";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.1";
 const subcommands = new Set([
   "create",
   "validate",
@@ -408,7 +408,8 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     .action(async (options: { cwd: string; kind?: string; repoUrl?: string; ref?: string; artifactManifest?: string; output: string }) => {
       const kind = parseRegistryKind(options.kind);
       const result = await prepareRegistryProposal({ ...options, kind });
-      console.log(`Prepared ${result.proposal.registry_id} registry proposal.\nproposal=${result.outputPath}`);
+      const registryId = "id" in result.proposal ? result.proposal.id : result.proposal.registry_id;
+      console.log(`Prepared ${registryId} registry proposal.\nproposal=${result.outputPath}`);
     });
 
   registry
