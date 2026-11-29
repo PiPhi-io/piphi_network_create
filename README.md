@@ -191,9 +191,17 @@ outbound telemetry and automation-event delivery.
 `inspect` prints the scaffold language, preset, image, endpoints, capabilities,
 commands, config fields, generated file presence, and validation status.
 `publish-check` is stricter than `validate`: it expects release metadata,
-custom image/version/maintainer values, generated docs/examples, contract tests,
-conformance fixtures, a release workflow, and `scripts/release.py` before the
-project is considered publish-ready.
+an intentional image/version/maintainer, generated docs/examples, contract tests,
+and conformance fixtures. Standalone projects also require their local release
+workflow and `scripts/release.py`.
+
+Packages in the centralized `piphi-apps` layout use a repository-owned release
+contract instead. The CLI recognizes that layout only when the package's
+`piphi-app.json` matches the manifest ID, path, and version, declares full CI and
+the `apps/{package_id}/v{version}` tag template, and an ancestor contains
+`.github/workflows/release-app.yml`. For that verified layout, package-local
+release files are not required, `0.1.0` is a valid synchronized first release,
+and `PiPhi Network` / `https://piphi.io` is valid first-party maintainer metadata.
 
 The generated release workflow is a release manager modeled after the production
 integration release flow. It runs from `workflow_dispatch`, bumps semantic
@@ -419,5 +427,14 @@ manifest with `--artifact-manifest` so the proposal is bound to the archive's
 SHA-256 digest. `registry submit` dispatches the registry-owned proposal
 workflow, which validates the complete catalog and opens a review pull request;
 it never merges or promotes the listing automatically.
+
+The portable proposal schema is also the schema emitted by the centralized
+`piphi-apps` release workflow: `id`, `version`, `repo_name`, `repo_url`,
+`manifest_path`, and `ref`, plus `image`/`digest` for OCI releases or `artifact`
+for archive releases. Both `v<version>` and the immutable monorepo form
+`apps/<package-id>/v<version>` are accepted. In a recognized monorepo package,
+`prepare` defaults to the namespaced ref and writes `manifest_path` relative to
+the repository root. `verify` and `submit` continue to accept proposals produced
+by earlier CLI versions.
 
 CLI releases use npm trusted publishing from GitHub Actions. See [RELEASING.md](RELEASING.md) for the one-time npm package configuration and tag-based release procedure.

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { resolveMonorepoPackageContract } from "./monorepo-contract.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -16,7 +17,25 @@ export type RegistryProposalOptions = {
   artifactManifest?: string;
 };
 
-export type RegistryProposal = {
+export type PortableRegistryProposal = {
+  schema_version: 1;
+  id: string;
+  version: string;
+  repo_name: string;
+  repo_url: string;
+  manifest_path: string;
+  ref: string;
+  image?: string;
+  digest?: string;
+  artifact?: JsonObject;
+  /** @deprecated Compatibility fields retained for @piphi-network/cli <= 0.6.0 consumers. */
+  kind?: RegistryKind;
+  registry_id?: string;
+  artifact_integrity?: string;
+  proposed_entry?: JsonObject;
+};
+
+export type LegacyRegistryProposal = {
   schema_version: 1;
   kind: RegistryKind;
   registry_id: string;
@@ -27,6 +46,8 @@ export type RegistryProposal = {
   artifact_integrity?: string;
   proposed_entry: JsonObject;
 };
+
+export type RegistryProposal = PortableRegistryProposal | LegacyRegistryProposal;
 
 export type RegistryFinding = {
   level: "error" | "warning" | "info";
@@ -44,18 +65,35 @@ export async function prepareRegistryProposal(options: RegistryProposalOptions =
     ? widgetEntry(source, artifactManifest, repoUrl, path.relative(cwd, resolved.path).replaceAll(path.sep, "/"))
     : integrationEntry(source, repoUrl, path.relative(cwd, resolved.path).replaceAll(path.sep, "/"));
   const version = text(normalized.version);
-  const proposal: RegistryProposal = {
+  const registryId = text(normalized.id);
+  const monorepo = resolveMonorepoPackageContract(cwd, resolved.path, registryId, version);
+  if (monorepo.declared && monorepo.errors.length) throw new Error(monorepo.errors.join("\n"));
+  const repositoryRoot = monorepo.contract?.repositoryRoot ?? cwd;
+  const manifestPath = path.relative(repositoryRoot, resolved.path).replaceAll(path.sep, "/");
+  const releaseRef = options.ref ?? monorepo.contract?.ref ?? `v${version}`;
+  normalized.manifest_path = manifestPath;
+  normalized.ref = releaseRef;
+  const artifact = object(normalized.artifact);
+  const proposal: PortableRegistryProposal = {
     schema_version: 1,
-    kind: resolved.kind,
-    registry_id: text(normalized.id),
+    id: registryId,
     version,
+    repo_name: parseRepo(repoUrl).name,
     repo_url: repoUrl,
-    manifest_path: path.relative(cwd, resolved.path).replaceAll(path.sep, "/"),
-    ref: options.ref ?? `v${version}`,
-    ...(resolved.kind === "widget" && text(object(normalized.artifact).integrity)
-      ? { artifact_integrity: text(object(normalized.artifact).integrity) }
-      : {}),
+    manifest_path: manifestPath,
+    ref: releaseRef,
+    kind: resolved.kind,
+    registry_id: registryId,
     proposed_entry: normalized,
+    ...(resolved.kind === "integration" && text(normalized.image) ? { image: text(normalized.image) } : {}),
+    ...(resolved.kind === "widget" ? {
+      ...(text(artifact.integrity) ? { artifact_integrity: text(artifact.integrity) } : {}),
+      artifact: {
+        release_asset: text(artifact.release_asset),
+        ...(text(artifact.manifest_asset) ? { manifest_asset: text(artifact.manifest_asset) } : {}),
+        ...(text(artifact.integrity) ? { integrity: text(artifact.integrity) } : {}),
+      },
+    } : {}),
   };
   const findings = verifyRegistryProposal(proposal);
   const errors = findings.filter((finding) => finding.level === "error");
@@ -69,17 +107,33 @@ export async function prepareRegistryProposal(options: RegistryProposalOptions =
 export function verifyRegistryProposal(proposal: RegistryProposal): RegistryFinding[] {
   const findings: RegistryFinding[] = [];
   if (proposal.schema_version !== 1) findings.push(error("Registry proposal schema_version must be 1."));
-  if (!proposal.registry_id) findings.push(error("Registry proposal requires registry_id."));
-  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(proposal.version)) findings.push(error("Registry proposal requires a semantic version."));
-  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(proposal.repo_url)) findings.push(error("repo_url must be a canonical HTTPS GitHub repository URL."));
-  if (!safePath(proposal.manifest_path)) findings.push(error("manifest_path must be a safe repository-relative path."));
-  if (proposal.ref !== `v${proposal.version}`) findings.push(error(`Release ref must be v${proposal.version}.`));
+  const descriptor = proposalDescriptor(proposal);
+  if (!descriptor.id) findings.push(error("Registry proposal requires id."));
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(descriptor.version)) findings.push(error("Registry proposal requires a semantic version."));
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(descriptor.repoUrl)) findings.push(error("repo_url must be a canonical HTTPS GitHub repository URL."));
+  if (!safePath(descriptor.manifestPath)) findings.push(error("manifest_path must be a safe repository-relative path."));
+  const acceptedRefs = [`v${descriptor.version}`, `apps/${descriptor.id}/v${descriptor.version}`];
+  if (!acceptedRefs.includes(descriptor.ref)) findings.push(error(`Release ref must be ${acceptedRefs.join(" or ")}.`));
+
+  if (isPortableProposal(proposal)) {
+    if (!proposal.repo_name) findings.push(error("Registry proposal requires repo_name."));
+    else if (/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(proposal.repo_url) && parseRepo(proposal.repo_url).name !== proposal.repo_name) {
+      findings.push(error("repo_name must match repo_url."));
+    }
+    if (!descriptor.kind) findings.push(error("Registry proposal must identify an integration image or widget artifact."));
+    if (proposal.digest && !/^sha256:[a-f0-9]{64}$/.test(proposal.digest)) findings.push(error("Image digest must be a SHA-256 digest."));
+    const integrity = text(object(proposal.artifact).integrity);
+    if (integrity && !/^sha256:[a-f0-9]{64}$/.test(integrity)) findings.push(error("Widget artifact integrity must be a SHA-256 digest."));
+    if (!findings.length) findings.push({ level: "info", message: `${descriptor.id} registry proposal is valid.` });
+    return findings;
+  }
+
   const entry = object(proposal.proposed_entry);
   for (const field of ["id", "name", "version", "type", "trust_level", "risk_level", "description", "platforms", "owner", "repo_name", "repo_url", "manifest_path", "maintainer", "marketplace"]) {
     if (entry[field] === undefined || entry[field] === "") findings.push(error(`Proposed registry entry is missing ${field}.`));
   }
-  if (text(entry.id) !== proposal.registry_id) findings.push(error("Proposal and entry registry IDs do not match."));
-  if (text(entry.version) !== proposal.version) findings.push(error("Proposal and entry versions do not match."));
+  if (text(entry.id) !== descriptor.id) findings.push(error("Proposal and entry registry IDs do not match."));
+  if (text(entry.version) !== descriptor.version) findings.push(error("Proposal and entry versions do not match."));
   if (proposal.kind === "widget") {
     if (text(entry.type) !== "widget") findings.push(error("Widget proposal entry type must be widget."));
     const artifact = object(entry.artifact);
@@ -87,7 +141,7 @@ export function verifyRegistryProposal(proposal: RegistryProposal): RegistryFind
     const integrity = text(artifact.integrity);
     if (integrity && !/^sha256:[a-f0-9]{64}$/.test(integrity)) findings.push(error("Widget artifact integrity must be a SHA-256 digest."));
   }
-  if (!findings.length) findings.push({ level: "info", message: `${proposal.registry_id} registry proposal is valid.` });
+  if (!findings.length) findings.push({ level: "info", message: `${descriptor.id} registry proposal is valid.` });
   return findings;
 }
 
@@ -99,17 +153,19 @@ export async function submitRegistryProposal(file: string, registryRepo = "PiPhi
   const proposal = await readJson(path.resolve(file)) as RegistryProposal;
   const errors = verifyRegistryProposal(proposal).filter((finding) => finding.level === "error");
   if (errors.length) throw new Error(errors.map((finding) => finding.message).join("\n"));
+  const descriptor = proposalDescriptor(proposal);
   const args = [
     "workflow", "run", ".github/workflows/publish-registry-proposal.yml",
     "--repo", registryRepo,
     "--ref", "main",
-    "-f", `registry_id=${proposal.registry_id}`,
-    "-f", `entry_type=${proposal.kind}`,
-    "-f", `repo_url=${proposal.repo_url}`,
-    "-f", `manifest_path=${proposal.manifest_path}`,
-    "-f", `ref=${proposal.ref}`,
+    "-f", `registry_id=${descriptor.id}`,
+    "-f", `entry_type=${descriptor.kind}`,
+    "-f", `repo_url=${descriptor.repoUrl}`,
+    "-f", `manifest_path=${descriptor.manifestPath}`,
+    "-f", `ref=${descriptor.ref}`,
   ];
-  if (proposal.artifact_integrity) args.push("-f", `artifact_integrity=${proposal.artifact_integrity}`);
+  if (descriptor.imageDigest) args.push("-f", `image_digest=${descriptor.imageDigest}`);
+  if (descriptor.artifactIntegrity) args.push("-f", `artifact_integrity=${descriptor.artifactIntegrity}`);
   await run("gh", args, process.cwd());
 }
 
@@ -239,6 +295,47 @@ function parseRepo(repoUrl: string): { owner: string; name: string } {
   const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/.exec(repoUrl);
   if (!match) throw new Error("Only canonical GitHub repository URLs are currently supported.");
   return { owner: match[1], name: match[2] };
+}
+
+type ProposalDescriptor = {
+  id: string;
+  version: string;
+  repoUrl: string;
+  manifestPath: string;
+  ref: string;
+  kind?: RegistryKind;
+  imageDigest: string;
+  artifactIntegrity: string;
+};
+
+function isPortableProposal(proposal: RegistryProposal): proposal is PortableRegistryProposal {
+  return "id" in proposal;
+}
+
+function proposalDescriptor(proposal: RegistryProposal): ProposalDescriptor {
+  if (!isPortableProposal(proposal)) {
+    return {
+      id: text(proposal.registry_id),
+      version: text(proposal.version),
+      repoUrl: text(proposal.repo_url),
+      manifestPath: text(proposal.manifest_path),
+      ref: text(proposal.ref),
+      kind: proposal.kind,
+      imageDigest: "",
+      artifactIntegrity: text(proposal.artifact_integrity),
+    };
+  }
+  const artifact = object(proposal.artifact);
+  return {
+    id: text(proposal.id),
+    version: text(proposal.version),
+    repoUrl: text(proposal.repo_url),
+    manifestPath: text(proposal.manifest_path),
+    ref: text(proposal.ref),
+    kind: text(proposal.image) ? "integration" : Object.keys(artifact).length ? "widget" : proposal.kind,
+    imageDigest: text(proposal.digest),
+    artifactIntegrity: text(artifact.integrity),
+  };
 }
 
 function safePath(value: string): boolean {

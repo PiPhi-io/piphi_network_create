@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   prepareRegistryProposal,
   readAndVerifyRegistryProposal,
+  submitRegistryProposal,
   verifyRegistryProposal,
 } from "../dist/registry-tools.js";
 
@@ -86,3 +87,108 @@ test("rejects mutable refs and malformed widget integrity", () => {
   assert.ok(findings.some((finding) => finding.message.includes("Release ref")));
   assert.ok(findings.some((finding) => finding.message.includes("SHA-256")));
 });
+
+test("prepares a monorepo proposal with a repository-relative manifest and namespaced ref", async (t) => {
+  const root = await workspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "apps", "integrations", "piphi-network-example");
+  await mkdir(path.join(root, ".github", "workflows"), { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  await writeFile(path.join(root, ".github", "workflows", "release-app.yml"), "name: Release one app package\n");
+  await writeFile(path.join(cwd, "manifest.json"), JSON.stringify(integrationManifest("piphi-network-example", "0.1.0")));
+  await writeFile(path.join(cwd, "piphi-app.json"), JSON.stringify(monorepoMetadata("piphi-network-example", "0.1.0")));
+
+  const result = await prepareRegistryProposal({
+    cwd,
+    kind: "integration",
+    repoUrl: "https://github.com/PiPhi-io/piphi-apps",
+  });
+
+  assert.equal(result.proposal.id, "piphi-network-example");
+  assert.equal(result.proposal.ref, "apps/piphi-network-example/v0.1.0");
+  assert.equal(result.proposal.manifest_path, "apps/integrations/piphi-network-example/manifest.json");
+  assert.equal(result.proposal.repo_name, "piphi-apps");
+  assert.equal(result.proposal.proposed_entry.ref, result.proposal.ref);
+  assert.equal(result.proposal.proposed_entry.manifest_path, result.proposal.manifest_path);
+});
+
+test("verifies the centralized release proposal schema and namespaced immutable ref", () => {
+  const proposal = releaseProposal();
+  assert.deepEqual(verifyRegistryProposal(proposal).filter((finding) => finding.level === "error"), []);
+});
+
+test("submits a centralized release proposal using registry workflow inputs", async (t) => {
+  const cwd = await workspace();
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const proposalPath = path.join(cwd, "registry-proposal.json");
+  await writeFile(proposalPath, JSON.stringify(releaseProposal()));
+  const bin = path.join(cwd, "bin");
+  const argsFile = path.join(cwd, "gh-args.txt");
+  await mkdir(bin);
+  const gh = path.join(bin, "gh");
+  await writeFile(gh, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$GH_ARGS_FILE\"\n");
+  await chmod(gh, 0o755);
+  const previousPath = process.env.PATH;
+  const previousArgsFile = process.env.GH_ARGS_FILE;
+  process.env.PATH = `${bin}:${previousPath}`;
+  process.env.GH_ARGS_FILE = argsFile;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    if (previousArgsFile === undefined) delete process.env.GH_ARGS_FILE;
+    else process.env.GH_ARGS_FILE = previousArgsFile;
+  });
+
+  await submitRegistryProposal(proposalPath, "PiPhi-io/piphi-nework-registry");
+  const args = await readFile(argsFile, "utf8");
+  assert.match(args, /registry_id=piphi-network-example/);
+  assert.match(args, /entry_type=integration/);
+  assert.match(args, /ref=apps\/piphi-network-example\/v0\.1\.0/);
+  assert.match(args, /image_digest=sha256:a{64}/);
+});
+
+function integrationManifest(id, version) {
+  return {
+    id,
+    name: "Example Integration",
+    version,
+    description: "Example integration.",
+    image: `ghcr.io/piphi-io/${id}:${version}`,
+    platforms: ["linux"],
+    maintainer: { name: "PiPhi Network", website: "https://piphi.io" },
+    marketplace: {},
+  };
+}
+
+function monorepoMetadata(id, version) {
+  return {
+    schema_version: 1,
+    slug: id,
+    source: { imported_from: null },
+    languages: ["node"],
+    toolchains: { node: "22" },
+    ci: { enforcement: "full", commands: ["npm test"], build_container: true },
+    packages: [{
+      id,
+      type: "integration",
+      version,
+      manifest: "manifest.json",
+      artifact: { kind: "oci", context: ".", dockerfile: "Dockerfile", platforms: ["linux/amd64"] },
+      publishing: { mode: "piphi_managed", primary: { registry: "ghcr.io", repository: `piphi-io/${id}` } },
+      release: { tag: "apps/{package_id}/v{version}", commands: [] },
+    }],
+  };
+}
+
+function releaseProposal() {
+  return {
+    schema_version: 1,
+    id: "piphi-network-example",
+    version: "0.1.0",
+    repo_name: "piphi-apps",
+    repo_url: "https://github.com/PiPhi-io/piphi-apps",
+    manifest_path: "apps/integrations/piphi-network-example/manifest.json",
+    ref: "apps/piphi-network-example/v0.1.0",
+    image: "ghcr.io/piphi-io/piphi-network-example:0.1.0",
+    digest: `sha256:${"a".repeat(64)}`,
+  };
+}

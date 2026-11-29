@@ -16,6 +16,7 @@ import {
   renderPythonBinaryGithubActions,
 } from "./templates/binary.js";
 import type { TemplateCommandSet, TemplateScaffoldOptions } from "./templates/types.js";
+import { resolveMonorepoPackageContract } from "./monorepo-contract.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -373,6 +374,14 @@ export async function publishCheckProject(options: ProjectToolOptions = {}): Pro
   const container = asObject(linux.container);
   const image = String(container.image ?? manifest.image ?? "");
   const id = String(manifest.id ?? "");
+  const manifestPath = resolveManifestPath(cwd);
+  const monorepo = manifestPath
+    ? resolveMonorepoPackageContract(cwd, manifestPath, id, String(manifest.version ?? ""))
+    : { declared: false, errors: [] };
+
+  for (const message of monorepo.errors) findings.push({ level: "error", message });
+  const declaresCentralRelease = monorepo.declared;
+  const centrallyReleased = Boolean(monorepo.contract);
 
   requirePublishFile(findings, files.readme, "README.md is required before publishing.");
   requirePublishFile(findings, files.contractDocs, "docs/contract.md is required before publishing.");
@@ -382,8 +391,10 @@ export async function publishCheckProject(options: ProjectToolOptions = {}): Pro
   requirePublishFile(findings, files.contractTest, "Generated contract test is required before publishing.");
   requirePublishFile(findings, files.conformanceTest, "Generated conformance test is required before publishing.");
   requirePublishFile(findings, files.conformanceFixture, "tests/fixtures/contract-conformance.json is required before publishing.");
-  requirePublishFile(findings, files.releaseWorkflow, ".github/workflows/release.yml is required before publishing.");
-  requirePublishFile(findings, files.releaseScript, "scripts/release.py is required before publishing.");
+  if (!declaresCentralRelease) {
+    requirePublishFile(findings, files.releaseWorkflow, ".github/workflows/release.yml is required before publishing.");
+    requirePublishFile(findings, files.releaseScript, "scripts/release.py is required before publishing.");
+  }
 
   if (!image) {
     findings.push({ level: "error", message: "runtime image is required before publishing." });
@@ -396,14 +407,14 @@ export async function publishCheckProject(options: ProjectToolOptions = {}): Pro
     });
   }
 
-  if (manifest.version === "0.1.0") {
+  if (manifest.version === "0.1.0" && !centrallyReleased) {
     findings.push({ level: "error", message: "manifest version is still 0.1.0." });
   }
 
-  if (!maintainer.name || maintainer.name === "PiPhi Network") {
+  if (!maintainer.name || (maintainer.name === "PiPhi Network" && !centrallyReleased)) {
     findings.push({ level: "error", message: "maintainer.name should be set to the publishing owner." });
   }
-  if (!maintainer.website || maintainer.website === "https://piphi.io") {
+  if (!maintainer.website || (maintainer.website === "https://piphi.io" && !centrallyReleased)) {
     findings.push({ level: "error", message: "maintainer.website should be set to the publishing owner website." });
   }
   if (!metadata.scaffold_version) {

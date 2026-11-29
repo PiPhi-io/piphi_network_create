@@ -343,6 +343,32 @@ test("focused project maintenance behavior", async (t) => {
     assert.equal(findings.some((finding) => finding.message.includes(".github/workflows/release.yml")), true);
   });
 
+  await t.test("publish-check accepts a synchronized first release managed by the monorepo", async (t) => {
+    const { outDir } = await monorepoScaffold(t, "piphi-network-example");
+    const findings = await publishCheckProject({ cwd: outDir });
+    assert.deepEqual(findings.filter((finding) => finding.level === "error"), []);
+  });
+
+  await t.test("publish-check keeps standalone release requirements", async (t) => {
+    const outDir = await scaffold(t, {
+      language: "node",
+      extra: ["--image", "ghcr.io/piphi-io/standalone-first-release:0.1.0"],
+    });
+    const findings = await publishCheckProject({ cwd: outDir });
+    assert.equal(findings.some((finding) => finding.message === "manifest version is still 0.1.0."), true);
+    assert.equal(findings.some((finding) => finding.message.includes(".github/workflows/release.yml")), true);
+  });
+
+  await t.test("publish-check rejects monorepo metadata that is not synchronized", async (t) => {
+    const { outDir } = await monorepoScaffold(t, "piphi-network-version-drift");
+    const metadata = await readJson(path.join(outDir, "piphi-app.json"));
+    metadata.packages[0].version = "0.2.0";
+    await writeFile(path.join(outDir, "piphi-app.json"), `${JSON.stringify(metadata, null, 2)}\n`);
+    const findings = await publishCheckProject({ cwd: outDir });
+    assert.equal(findings.some((finding) => finding.message.includes("must match manifest version 0.1.0")), true);
+    assert.equal(findings.some((finding) => finding.message.includes(".github/workflows/release.yml")), false);
+  });
+
   await t.test("publish-check accepts GHCR images", async (t) => {
     const outDir = await scaffold(t, { language: "node", extra: ["--release-workflow"] });
     await makeReleaseReady(outDir, "ghcr.io/piphi/ghcr-runtime:1.0.0");
@@ -616,6 +642,43 @@ async function scaffold(t, options = {}) {
   args.push(...(options.extra ?? []));
   await runCreate(args);
   return outDir;
+}
+
+async function monorepoScaffold(t, name) {
+  const root = await tempRoot(t);
+  const outDir = path.join(root, "apps", "integrations", name);
+  await runCreate([
+    name,
+    "--language", "node",
+    "--out-dir", outDir,
+    "--image", `ghcr.io/piphi-io/${name}:0.1.0`,
+    "--force",
+  ]);
+  await mkdir(path.join(root, ".github", "workflows"), { recursive: true });
+  await writeFile(path.join(root, ".github", "workflows", "release-app.yml"), "name: Release one app package\n");
+  await writeFile(path.join(outDir, "piphi-app.json"), `${JSON.stringify({
+    schema_version: 1,
+    slug: name,
+    source: { imported_from: null },
+    languages: ["node"],
+    toolchains: { node: "22" },
+    ci: { enforcement: "full", commands: ["npm test"], build_container: true },
+    packages: [{
+      id: name,
+      type: "integration",
+      version: "0.1.0",
+      manifest: "manifest.json",
+      artifact: { kind: "oci", context: ".", dockerfile: "Dockerfile", platforms: ["linux/amd64"] },
+      publishing: {
+        mode: "piphi_managed",
+        environment: "release-ghcr-io",
+        primary: { registry: "ghcr.io", repository: `piphi-io/${name}` },
+        mirrors: [],
+      },
+      release: { tag: "apps/{package_id}/v{version}", commands: [] },
+    }],
+  }, null, 2)}\n`);
+  return { root, outDir };
 }
 
 async function tempRoot(t) {
