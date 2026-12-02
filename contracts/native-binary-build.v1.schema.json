@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://piphi.io/contracts/native-binary-build.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "package_id", "package_version", "language", "target", "entrypoint", "source_directory", "python_version", "pyinstaller_version", "output_name", "launch_contract"],
+  "properties": {
+    "contract": {"const": "piphi.native-binary-build.v1"},
+    "package_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+    "package_version": {"type": "string", "minLength": 1},
+    "language": {"const": "python"},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "architecture"],
+      "properties": {
+        "platform": {"enum": ["windows", "linux", "macos"]},
+        "architecture": {"enum": ["amd64", "arm64"]}
+      }
+    },
+    "entrypoint": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"},
+    "source_directory": {"type": "string", "minLength": 1},
+    "python_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+$"},
+    "pyinstaller_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "output_name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+    "launch_contract": {"enum": ["chief-pull-only", "unqualified-development"]},
+    "entrypoint_kind": {"enum": ["callable", "asgi"]},
+    "data_files": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "destination"],
+        "properties": {
+          "source": {"type": "string", "minLength": 1},
+          "destination": {"type": "string", "pattern": "^(\\.|[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*)$"}
+        }
+      }
+    },
+    "collect_all": {"$ref": "#/$defs/modules"},
+    "collect_submodules": {"$ref": "#/$defs/modules"}
+  },
+  "$defs": {
+    "modules": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"}
+    }
+  }
+}

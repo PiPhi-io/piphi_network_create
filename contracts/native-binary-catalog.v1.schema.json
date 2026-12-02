@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://piphi.io/contracts/native-binary-catalog.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "packages"],
+  "properties": {
+    "contract": {"const": "piphi.native-binary-catalog.v1"},
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "disposition", "reason"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+          "path": {"type": "string", "minLength": 1},
+          "disposition": {"enum": ["executable-candidate", "docker-preferred", "implementation-blocked", "toolchain-deferred"]},
+          "reason": {"type": "string", "minLength": 1},
+          "profile": {"type": "string", "minLength": 1}
+        },
+        "allOf": [{
+          "if": {"properties": {"disposition": {"const": "executable-candidate"}}},
+          "then": {"required": ["profile"]},
+          "else": {"not": {"required": ["profile"]}}
+        }]
+      }
+    }
+  }
+}
