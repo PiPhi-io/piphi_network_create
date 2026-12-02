@@ -219,7 +219,36 @@ artifacts are written to `dist/binary/` with platform-aware names.
 
 ## Native Managed Workload bundles
 
-`binary-build` remains compatible and only creates the executable. The separate
+`binary-build` retains its existing scaffold-generation behavior. Its new
+existing-app profile mode avoids rewriting launchers or release workflows:
+
+```bash
+piphi binary-build --plan -C ../piphi-apps/apps/integrations/piphi-network-waste-collection
+piphi binary-build --run -C ../piphi-apps/apps/integrations/piphi-network-waste-collection --python /absolute/path/to/prepared/python --output /private/fresh/build-directory
+```
+
+Prepare dependencies in an isolated build environment first; this command never
+installs dependencies, signs, publishes, installs the executable, or changes
+runtime eligibility. `native-build.json` follows
+`contracts/native-binary-build.v1.schema.json`: exact package/version, explicit
+Python native callable, source directory, target OS/architecture, Python minor
+version, exact PyInstaller version, optional collected modules and confined data
+files. The initial implementation supports Python only, on the target host.
+The profile's `chief-pull-only` label is an author declaration, not verification
+of loopback binding, authentication or runtime behavior. Review and test the
+entrypoint separately; do not point it at the ordinary container launcher.
+
+`--plan` is read-only. `--run` requires a fresh directory outside the app, retains
+private work files on failure, hashes source inputs before/after, and writes
+`build-plan.json`, `build-info.json` and `build-environment.json` next to the
+unsigned executable. A minimal inherited environment omits app credentials and
+redirects build home/cache/temp folders; this is not a sandbox for untrusted
+source or PyInstaller hooks. Build only reviewed source. Dependencies are
+inventoried, not fully release-locked or a complete SBOM. Existing app scripts
+remain untouched. With a profile present, bare `binary-build` refuses to
+regenerate scaffold files.
+
+The separate
 `piphi native` workflow packages that output for Chief, signs it on the target
 host, generates an SPDX SBOM and in-toto provenance, and emits a
 `piphi.native-artifact-set.v1` manifest.

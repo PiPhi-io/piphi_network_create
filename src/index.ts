@@ -12,6 +12,7 @@ import {
 import { Command } from "commander";
 
 import { runCreate } from "./generator.js";
+import { planNativeBinaryBuild, runNativeBinaryBuild } from "./native-binary-build.js";
 import {
   addCapability,
   addAuth,
@@ -581,9 +582,29 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
 
   program
     .command("binary-build")
-    .description("Add native executable build scripts and workflow when supported.")
+    .description("Generate build scripts, or plan/run an explicit existing-app native build profile.")
     .option("-C, --cwd <path>", "project directory", process.cwd())
-    .action(async (options: { cwd: string }) => {
+    .option("--plan", "inspect native-build.json without writing project or build files")
+    .option("--run", "build an unsigned executable from native-build.json without rewriting the app")
+    .option("--config <path>", "project-relative native build profile", "native-build.json")
+    .option("--output <path>", "fresh private output directory outside the app")
+    .option("--python <path>", "absolute Python executable from a prepared build environment")
+    .action(async (options: { cwd: string; plan?: boolean; run?: boolean; config: string; output?: string; python?: string }) => {
+      if (options.plan && options.run) throw new Error("Choose --plan or --run, not both.");
+      if (options.plan) {
+        console.log(JSON.stringify(planNativeBinaryBuild(options), null, 2));
+        return;
+      }
+      if (options.run) {
+        console.log(`Built unsigned development executable: ${await runNativeBinaryBuild(options)}`);
+        return;
+      }
+      if (options.output || options.python || options.config !== "native-build.json") {
+        throw new Error("Profile options require --plan or --run; no scaffolding files were written.");
+      }
+      if (existsSync(path.join(path.resolve(options.cwd), "native-build.json"))) {
+        throw new Error("This app has a reviewed build profile; use --plan or --run, not scaffold generation.");
+      }
       await addBinaryBuild({ cwd: options.cwd });
       console.log("Added native executable build scripts and workflow.");
     });
