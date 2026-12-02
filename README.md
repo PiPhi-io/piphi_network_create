@@ -248,6 +248,36 @@ inventoried, not fully release-locked or a complete SBOM. Existing app scripts
 remain untouched. With a profile present, bare `binary-build` refuses to
 regenerate scaffold files.
 
+### Full-catalog builds
+
+```bash
+piphi binary-build --plan --catalog native-build-catalog.json -C ../piphi-apps
+piphi binary-build --run --catalog native-build-catalog.json -C ../piphi-apps --python-map /private/python-map.json --output /private/fresh-catalog-build
+```
+
+The catalog must cover **every integration and service** exactly once, using
+actual `piphi-app.json` package IDs and manifest paths. Widgets are separate
+artifacts, not executables. Each item declares an executable profile or a
+concrete Docker/implementation/toolchain disposition. Incomplete coverage,
+unknown fields, identity drift, escaping paths and implementation-block
+overrides fail before building.
+
+`--python-map` maps candidate IDs to absolute prepared interpreters; use
+separate environments when app dependency constraints differ. The CLI does
+not install or loosen dependencies. It runs at most two builds concurrently,
+retains per-app logs/evidence and writes `catalog-results.json`. Missing
+interpreters, wrong hosts and failed builds remain unsuccessful results and
+produce a nonzero exit; other packages continue. No app is launched.
+
+Profiles marked `unqualified-development` are deliberately **not** Chief
+pull-only contracts. Their optional `entrypoint_kind: "asgi"` wrapper imports
+the declared app after requiring a token, rejecting the development auth
+bypass and checking an explicit `PORT`, then binds to loopback. That does not
+prove app-level authentication enforcement, sidecar bindings, private storage,
+outbound authority, full resource/widget inclusion or lifecycle behavior.
+These artifacts are packaging probes, not installable releases. Never change
+deployment eligibility or use them as signed native admission evidence.
+
 The separate
 `piphi native` workflow packages that output for Chief, signs it on the target
 host, generates an SPDX SBOM and in-toto provenance, and emits a

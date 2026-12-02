@@ -13,6 +13,7 @@ import { Command } from "commander";
 
 import { runCreate } from "./generator.js";
 import { planNativeBinaryBuild, runNativeBinaryBuild } from "./native-binary-build.js";
+import { planNativeBinaryCatalog, runNativeBinaryCatalog } from "./native-binary-catalog.js";
 import {
   addCapability,
   addAuth,
@@ -589,8 +590,21 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     .option("--config <path>", "project-relative native build profile", "native-build.json")
     .option("--output <path>", "fresh private output directory outside the app")
     .option("--python <path>", "absolute Python executable from a prepared build environment")
-    .action(async (options: { cwd: string; plan?: boolean; run?: boolean; config: string; output?: string; python?: string }) => {
+    .option("--catalog <path>", "repository-relative catalog covering all integrations and services")
+    .option("--python-map <path>", "JSON mapping package IDs to prepared Python executables")
+    .action(async (options: { cwd: string; plan?: boolean; run?: boolean; config: string; output?: string; python?: string; catalog?: string; pythonMap?: string }) => {
       if (options.plan && options.run) throw new Error("Choose --plan or --run, not both.");
+      if (options.catalog) {
+        if (options.python || options.config !== "native-build.json") throw new Error("Catalog builds use per-package profiles and --python-map.");
+        if (options.plan) console.log(JSON.stringify(planNativeBinaryCatalog({ ...options, catalog: options.catalog }), null, 2));
+        else if (options.run) {
+          const result = await runNativeBinaryCatalog({ ...options, catalog: options.catalog });
+          console.log(`Catalog build report: ${result.report}; unsuccessful candidates: ${result.failed}`);
+          if (result.failed) process.exitCode = 1;
+        } else throw new Error("--catalog requires --plan or --run.");
+        return;
+      }
+      if (options.pythonMap) throw new Error("--python-map requires --catalog.");
       if (options.plan) {
         console.log(JSON.stringify(planNativeBinaryBuild(options), null, 2));
         return;

@@ -17,7 +17,8 @@ type Profile = {
   python_version: string;
   pyinstaller_version: string;
   output_name: string;
-  launch_contract: "chief-pull-only";
+  launch_contract: "chief-pull-only" | "unqualified-development";
+  entrypoint_kind?: "callable" | "asgi";
   data_files?: { source: string; destination: string }[];
   collect_all?: string[];
   collect_submodules?: string[];
@@ -75,6 +76,9 @@ export function planNativeBinaryBuild(options: BinaryBuildOptions): BinaryBuildP
   const raw = JSON.parse(readFileSync(config, "utf8"));
   if (!validate(raw)) throw new Error("Invalid native-build.json profile; check the native-binary-build.v1 schema.");
   const profile = raw as Profile;
+  if (profile.entrypoint_kind === "asgi" && profile.launch_contract !== "unqualified-development") {
+    throw new Error("Generic ASGI wrapping is development-only, not a Chief launch contract.");
+  }
   const metadataPath = contained(root, "piphi-app.json");
   const metadata = object(JSON.parse(readFileSync(metadataPath, "utf8")));
   if (metadata.schema_version !== 1 || !Array.isArray(metadata.packages)) throw new Error("Invalid piphi-app.json.");
@@ -129,9 +133,12 @@ export function planNativeBinaryBuild(options: BinaryBuildOptions): BinaryBuildP
   };
 }
 
-export function renderBinaryEntry(entrypoint: string): string {
+export function renderBinaryEntry(entrypoint: string, kind: "callable" | "asgi" = "callable"): string {
   if (!/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$/.test(entrypoint)) throw new Error("Invalid Python entrypoint.");
   const [module, callable] = entrypoint.split(":");
+  if (kind === "asgi") {
+    return `from multiprocessing import freeze_support\nimport os\n\nif __name__ == "__main__":\n    freeze_support()\n    # Development packaging only; not a qualified Chief/native runtime.\n    if not os.environ.get("PIPHI_INTEGRATION_INTERNAL_TOKEN", "").strip():\n        raise SystemExit("PIPHI_INTEGRATION_INTERNAL_TOKEN is required")\n    if os.environ.get("PIPHI_ALLOW_UNAUTHENTICATED", "").lower() == "true":\n        raise SystemExit("Unauthenticated execution is not supported")\n    port = int(os.environ["PORT"])\n    if not 1 <= port <= 65535:\n        raise SystemExit("PORT must be between 1 and 65535")\n    import uvicorn\n    from ${module} import ${callable}\n    uvicorn.run(${callable}, host="127.0.0.1", port=port, loop="asyncio", http="h11")\n`;
+  }
   return `from multiprocessing import freeze_support\n\nif __name__ == "__main__":\n    freeze_support()\n    from ${module} import ${callable}\n    ${callable}()\n`;
 }
 
@@ -177,7 +184,7 @@ export async function runNativeBinaryBuild(options: BinaryBuildOptions): Promise
   for (const folder of [environment.HOME!, environment.LOCALAPPDATA!, environment.APPDATA!, environment.TEMP!]) {
     await mkdir(folder, { recursive: true });
   }
-  await writeFile(path.join(output, "binary_entry.py"), renderBinaryEntry(plan.profile.entrypoint), "utf8");
+  await writeFile(path.join(output, "binary_entry.py"), renderBinaryEntry(plan.profile.entrypoint, plan.profile.entrypoint_kind), "utf8");
   await writeFile(path.join(output, "build-plan.json"), `${JSON.stringify(plan, null, 2)}\n`, "utf8");
   await writeFile(path.join(output, "build_worker.py"), pythonBuildWorker, "utf8");
   const result = spawnSync(options.python, [path.join(output, "build_worker.py"), path.join(output, "build-plan.json")], {
@@ -194,6 +201,7 @@ export async function runNativeBinaryBuild(options: BinaryBuildOptions): Promise
     contract: "piphi.native-binary-build-evidence.v1",
     package_id: plan.profile.package_id, package_version: plan.profile.package_version,
     target: plan.profile.target, entrypoint: plan.profile.entrypoint,
+    launch_contract: plan.profile.launch_contract,
     unsigned_development_only: true, qualifies_runtime_or_distribution: false,
     binary_sha256: hash(binary), source_files: plan.source_files,
     cli_builder_sha256: hash(fileURLToPath(import.meta.url)),

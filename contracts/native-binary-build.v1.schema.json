@@ -23,7 +23,8 @@
     "python_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+$"},
     "pyinstaller_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "output_name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
-    "launch_contract": {"const": "chief-pull-only"},
+    "launch_contract": {"enum": ["chief-pull-only", "unqualified-development"]},
+    "entrypoint_kind": {"enum": ["callable", "asgi"]},
     "data_files": {
       "type": "array",
       "maxItems": 32,
@@ -33,7 +34,7 @@
         "required": ["source", "destination"],
         "properties": {
           "source": {"type": "string", "minLength": 1},
-          "destination": {"type": "string", "pattern": "^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*$"}
+          "destination": {"type": "string", "pattern": "^(\\.|[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*)$"}
         }
       }
     },
